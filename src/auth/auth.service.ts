@@ -195,13 +195,21 @@ export class AuthService {
     const identity = await this.google.verifyIdToken(idToken, platform);
 
     const existing = await this.users.findByGoogleSub(identity.sub);
-    const user =
-      existing ??
-      (await this.users.create({
-        displayName: identity.name ?? identity.email ?? 'Novo usuário',
-        email: identity.emailVerified ? identity.email : undefined,
-        googleSub: identity.sub,
-      }));
+    if (existing) return this.issueOrChallenge(existing);
+
+    // Someone who registered with e-mail now enters with the Google account of
+    // that address: Google has verified the address is theirs, so the Google
+    // identity joins that account. Creating a second one would clash with the
+    // e-mail lookup row and fail.
+    const email = identity.emailVerified ? identity.email : undefined;
+    const sameEmail = email ? await this.users.findByEmail(email) : undefined;
+    const user = sameEmail
+      ? await this.users.attachGoogle(sameEmail.userId, identity.sub)
+      : await this.users.create({
+          displayName: identity.name ?? identity.email ?? 'Novo usuário',
+          email,
+          googleSub: identity.sub,
+        });
 
     return this.issueOrChallenge(user);
   }

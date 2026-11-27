@@ -189,6 +189,48 @@ export class UsersService {
     ]);
   }
 
+  /**
+   * Link a Google identity to an existing account. An account keeps the first
+   * Google identity it gets: a different one is refused, not swapped in.
+   */
+  async attachGoogle(userId: string, sub: string): Promise<UserRecord> {
+    const u = await this.getById(userId);
+    if (u.googleSub === sub) return u;
+    if (u.googleSub) {
+      throw new ConflictException('Esta conta já está ligada a outra conta Google.');
+    }
+
+    const lookup = Keys.lookupGoogle(sub);
+    const now = new Date().toISOString();
+    try {
+      await this.db.transactWrite([
+        {
+          Update: {
+            TableName: this.db.tableName,
+            Key: { PK: u.PK, SK: u.SK },
+            UpdateExpression: 'SET googleSub = :g, updatedAt = :now',
+            ConditionExpression: 'attribute_not_exists(googleSub)',
+            ExpressionAttributeValues: { ':g': sub, ':now': now },
+          },
+        },
+        {
+          Put: {
+            TableName: this.db.tableName,
+            Item: { ...lookup, entityType: 'UserLookup', userId },
+            ConditionExpression: 'attribute_not_exists(PK)',
+          },
+        },
+      ]);
+    } catch (err: unknown) {
+      const name = (err as { name?: string }).name;
+      if (name === 'TransactionCanceledException' || name === 'ConditionalCheckFailedException') {
+        throw new ConflictException('Esta conta Google já está ligada a outra conta.');
+      }
+      throw err;
+    }
+    return { ...u, googleSub: sub, updatedAt: now };
+  }
+
   /** Accounts created before the age check set their birth date once. */
   async setBirthDate(userId: string, birthDate: string): Promise<UserPublic> {
     const u = await this.getById(userId);

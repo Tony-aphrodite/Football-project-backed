@@ -21,7 +21,8 @@ export interface UserRecord {
   displayName: string;
   avatarKey?: string;      // R2 key of the profile picture, if the user set one
 
-  // Authentication identifiers — at most one of (googleSub, appleSub) per user.
+  // Authentication identifiers. Google sign-in joins an e-mail account of the
+  // same verified address, so googleSub can sit next to passwordHash.
   googleSub?: string;
   appleSub?: string;
   email?: string;
