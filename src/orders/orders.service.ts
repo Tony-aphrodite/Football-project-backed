@@ -133,8 +133,8 @@ export class OrdersService {
     const sellerName = seller?.displayName ?? 'Vendedor';
     const sellerCep  = seller?.sellerCep;
 
-    // Use the shipping price the buyer saw at checkout; fall back to 0 for Em Mãos
-    const shippingCents = dto.deliveryMethod === 'CORREIOS' ? (dto.shippingCents ?? 0) : 0;
+    // Em Mãos has no shipping.
+    let shippingCents = 0;
 
     // A Correios order must carry a complete delivery address — without it no
     // label can be bought and the jersey cannot be posted.
@@ -150,6 +150,15 @@ export class OrdersService {
           'Endereço de entrega incompleto. Atualize o app e preencha rua, número, bairro, cidade e UF.',
         );
       }
+
+      // The label is paid from Arena's Melhor Envio wallet, so the service and
+      // its price must be ones our own quote offers, not whatever the request says.
+      const offered = await this.estimateShipping({ listingId: dto.listingId, toCep: cep });
+      const chosen = offered.find((o) => o.id === dto.shippingServiceId);
+      if (!chosen || chosen.priceCents !== dto.shippingCents) {
+        throw new BadRequestException('O frete mudou. Calcule o frete novamente e escolha uma opção.');
+      }
+      shippingCents = chosen.priceCents;
     }
 
     // Apply coupon discount if provided

@@ -137,8 +137,10 @@ export class ShippingService {
       });
       if (!res.ok) { this.logger.warn(`Melhor Envio quote error ${res.status}`); return fallback(toCep); }
       const quotes = (await res.json()) as MelhorEnvioQuote[];
+      // Only Correios: the seller takes the jersey to the drop-off point, and a
+      // Correios agency is the one every seller has nearby.
       const options = quotes
-        .filter((q) => q.price && !q.error)
+        .filter((q) => q.price && !q.error && q.company.name.toLowerCase() === 'correios')
         .map((q) => ({
           id:         q.id,
           service:    q.name,
