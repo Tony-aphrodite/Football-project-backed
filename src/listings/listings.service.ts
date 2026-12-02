@@ -164,26 +164,12 @@ export class ListingsService {
   }
 
 
+  /**
+   * The seller's "Minhas camisas": only what is still for sale, shown with
+   * Editar and Remover. A sold jersey can be neither; it lives in Meus pedidos.
+   */
   async listMine(sellerId: string): Promise<ListingPublic[]> {
-    interface Ref { listingId: string }
-    const refs = await this.db.query<Ref>({
-      KeyConditionExpression:    'PK = :pk AND begins_with(SK, :prefix)',
-      ExpressionAttributeValues: { ':pk': `USER#${sellerId}`, ':prefix': 'LISTING#' },
-      ScanIndexForward:          false,
-    });
-
-    if (refs.length === 0) return [];
-
-    const records = await Promise.all(
-      refs.map((r) => {
-        const k = Keys.listing(r.listingId);
-        return this.db.get<ListingRecord>(k.PK, k.SK);
-      }),
-    );
-
-    return records
-      .filter((r): r is ListingRecord => r !== undefined && r.status !== 'REMOVED')
-      .map(toListingPublic);
+    return this.listBySeller(sellerId);
   }
 
   async updatePrice(sellerId: string, listingId: string, dto: UpdatePriceDto): Promise<ListingPublic> {
@@ -342,6 +328,8 @@ export class ListingsService {
     if (!record) throw new NotFoundException('Listing not found');
     if (record.sellerId !== sellerId) throw new ForbiddenException('Not your listing');
     if (record.status === 'REMOVED') return;
+    // Its order still points at it, and the sale already took it off the count.
+    if (record.status === 'SOLD') throw new BadRequestException('Cannot remove a sold listing');
 
     const userKey = Keys.user(sellerId);
     const now     = new Date().toISOString();
