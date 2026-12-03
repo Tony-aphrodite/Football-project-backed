@@ -37,6 +37,16 @@ function billingAddressBody(a: CardBillingAddress) {
   return { line_1: a.line1, zip_code: a.zipCode, city: a.city, state: a.state, country: 'BR' };
 }
 
+/** One recipient's share of one charge, and when it becomes theirs to withdraw. */
+interface PagarmePayable {
+  recipient_id: string;
+  amount: number;
+  fee?: number;
+  anticipation_fee?: number;
+  status: string;   // waiting_funds | paid | prepaid | suspended
+  type: string;     // credit | refund | chargeback | …
+}
+
 /** A card kept in Pagar.me's vault. We only ever store its id and display data. */
 export interface PagarmeCard {
   id: string;
@@ -375,8 +385,10 @@ export class PagarmeService {
         account_check_digit: params.bankAccountDigit,
         type: 'checking',
       },
+      // No automatic payouts: a seller's money leaves only through "Sacar",
+      // which holds back what belongs to orders not yet completed (escrow).
       transfer_settings: {
-        transfer_enabled: true,
+        transfer_enabled: false,
         transfer_interval: 'monthly',
         transfer_day: 5,
       },
@@ -515,15 +527,41 @@ export class PagarmeService {
     }
   }
 
-  /** Fetches available balance for a recipient. Returns amount in cents. */
+  /** A recipient's balance in cents, as Pagar.me sees it (before Arena's escrow). */
   async getRecipientBalance(recipientId: string): Promise<{ available: number; waitingFunds: number }> {
-    const data = await this.request<{ available?: { amount?: number }; waiting_funds?: { amount?: number } }>(
+    const data = await this.request<{ available_amount?: number; waiting_funds_amount?: number }>(
       'GET', `/recipients/${recipientId}/balance`,
     );
     return {
-      available:    data.available?.amount    ?? 0,
-      waitingFunds: data.waiting_funds?.amount ?? 0,
+      available:    data.available_amount     ?? 0,
+      waitingFunds: data.waiting_funds_amount ?? 0,
     };
+  }
+
+  /**
+   * What one charge has already put in a recipient's available balance, net of
+   * Pagar.me's fees: its settled payables. Refunds and chargebacks take money
+   * back. Money still waiting for its payment date is not counted, since
+   * Pagar.me does not let it out yet anyway.
+   */
+  async availableFromCharge(chargeId: string, recipientId: string): Promise<number> {
+    let data: PagarmePayable[] | undefined;
+    try {
+      ({ data } = await this.request<{ data?: PagarmePayable[] }>(
+        'GET', `/payables?charge_id=${encodeURIComponent(chargeId)}&size=100`,
+      ));
+    } catch (err) {
+      // A charge made with the test keys does not exist for the live ones (and
+      // the other way round): none of it is in this balance.
+      if ((err as { status?: number }).status === 404) return 0;
+      throw err;
+    }
+    return (data ?? [])
+      .filter((p) => p.recipient_id === recipientId && (p.status === 'paid' || p.status === 'prepaid'))
+      .reduce((sum, p) => {
+        const net = p.amount - (p.fee ?? 0) - (p.anticipation_fee ?? 0);
+        return p.type === 'refund' || p.type === 'chargeback' ? sum - Math.abs(net) : sum + net;
+      }, 0);
   }
 
   /** Requests a withdrawal for a recipient. */

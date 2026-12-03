@@ -57,6 +57,20 @@ export class DynamoDbService {
     return (out.Items ?? []) as T[];
   }
 
+  /** Query every page, for when a row missed past the 1MB limit would matter. */
+  async queryAll<T>(input: Omit<QueryCommandInput, 'TableName'>): Promise<T[]> {
+    const items: T[] = [];
+    let key: Record<string, unknown> | undefined;
+    do {
+      const out = await this.doc.send(
+        new QueryCommand({ ...input, TableName: this.tableName, ExclusiveStartKey: key }),
+      );
+      items.push(...((out.Items ?? []) as T[]));
+      key = out.LastEvaluatedKey;
+    } while (key);
+    return items;
+  }
+
   async queryCount(input: Omit<QueryCommandInput, 'TableName' | 'Select'>): Promise<number> {
     const out = await this.doc.send(
       new QueryCommand({ ...input, TableName: this.tableName, Select: 'COUNT' }),

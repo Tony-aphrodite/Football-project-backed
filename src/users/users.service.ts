@@ -6,7 +6,7 @@ import { EmailService } from '../email/email.service';
 import { bankChangedNoticeEmail, welcomeEmail } from '../email/email.templates';
 import { assertReauthenticated } from '../auth/reauth';
 import { assertAdult } from '../common/age';
-import { Keys } from '../dynamodb/keys';
+import { Gsi, Keys } from '../dynamodb/keys';
 import { R2Service } from '../r2/r2.service';
 import { toPublic, type UserRecord, type UserPublic } from './entities/user.entity';
 import { currentPagarmeMode, withCurrentPagarmeIds } from '../payments/pagarme-mode';
@@ -24,6 +24,13 @@ interface CreateUserInput {
 
 /** Withdrawals pause this long after a bank account change. */
 const BANK_CHANGE_HOLD_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * Orders whose money the seller cannot take out yet: only COMPLETED (7 days
+ * after delivery) releases it. An order cancelled after payment (a dispute
+ * decided for the buyer) keeps it held until the refund takes it back.
+ */
+const HOLDING_STATUSES = ['PENDING_PAYMENT', 'PAID', 'SHIPPED', 'DELIVERED', 'DISPUTED'];
 
 @Injectable()
 export class UsersService {
@@ -486,11 +493,36 @@ export class UsersService {
     const u = withCurrentPagarmeIds(await this.getById(userId));
     if (!u.pagarmeRecipientId) return { available: 0, waitingFunds: 0, hasRecipient: false };
     const [bal, reg] = await Promise.all([
-      pagarme.getRecipientBalance(u.pagarmeRecipientId),
+      this.withdrawableBalance(userId, u.pagarmeRecipientId, pagarme),
       // The status only decides whether the app offers the identity check.
       pagarme.getRecipientStatus(u.pagarmeRecipientId).catch(() => ({ status: undefined, kycStatus: undefined })),
     ]);
     return { ...bal, hasRecipient: true, recipientStatus: reg.status, kycStatus: reg.kycStatus };
+  }
+
+  /**
+   * Escrow. The split pays the seller's share at payment and Pagar.me makes PIX
+   * available the same day, so on its own a seller could withdraw before even
+   * posting. What Pagar.me counts as available but belongs to orders not yet
+   * completed is shown as "A receber" and cannot be withdrawn.
+   */
+  private async withdrawableBalance(
+    userId: string, recipientId: string, pagarme: import('../payments/pagarme.service').PagarmeService,
+  ): Promise<{ available: number; waitingFunds: number }> {
+    const [bal, sales] = await Promise.all([
+      pagarme.getRecipientBalance(recipientId),
+      this.db.queryAll<{ status: string; pagarmeChargeId?: string; disputeResolution?: string }>({
+        IndexName:                 'GSI2',
+        KeyConditionExpression:    'GSI2PK = :pk',
+        ExpressionAttributeValues: { ':pk': Gsi.ordersAsSeller(userId).GSI2PK },
+      }),
+    ]);
+    const holding = sales.filter((o) => o.pagarmeChargeId &&
+      (HOLDING_STATUSES.includes(o.status) || (o.status === 'CANCELLED' && !!o.disputeResolution)));
+    const amounts = await Promise.all(holding.map((o) => pagarme.availableFromCharge(o.pagarmeChargeId!, recipientId)));
+    const held = Math.max(0, amounts.reduce((sum, a) => sum + a, 0));
+    const available = Math.max(0, bal.available - held);
+    return { available, waitingFunds: bal.waitingFunds + (bal.available - available) };
   }
 
   /** Link to Pagar.me's identity check, which a seller needs before withdrawing. */
@@ -607,6 +639,12 @@ export class UsersService {
         });
         throw new BadRequestException(`Por segurança, saques ficam bloqueados por 48 horas após trocar a conta bancária. Liberado em ${when}.`);
       }
+    }
+    const { available } = await this.withdrawableBalance(userId, u.pagarmeRecipientId, pagarme);
+    if (amountCents > available) {
+      throw new BadRequestException(
+        'Valor acima do disponível para saque. O valor de cada venda fica disponível 7 dias após a entrega.',
+      );
     }
     try {
       return await pagarme.createWithdrawal(u.pagarmeRecipientId, amountCents);
