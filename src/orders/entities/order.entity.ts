@@ -1,3 +1,5 @@
+import { publicLabelUrl } from '../../shipping/label-url';
+
 export type DeliveryMethod = 'CORREIOS' | 'ENTREGA_EM_MAOS';
 export type PaymentMethod  = 'PIX' | 'CREDIT_CARD';
 export type OrderStatus =
@@ -162,7 +164,7 @@ export function toOrderPublic(o: OrderRecord): OrderPublic {
     disputeReason:    o.disputeReason,
     correiosTracking: o.correiosTracking,
     melhorEnvioOrderId:       o.melhorEnvioOrderId,
-    shippingLabelUrl:         o.shippingLabelUrl,
+    shippingLabelUrl:         publicLabelUrl(o.shippingLabelUrl),
     shippingTrackingCode:     o.shippingTrackingCode,
     shippingCarrier:          o.shippingCarrier,
     shippingService:          o.shippingService,

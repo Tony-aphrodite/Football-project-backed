@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { AppConfig } from '../config/configuration';
+import { publicLabelUrl } from './label-url';
 
 export interface ShippingOption {
   id:         number;   // Melhor Envio service ID
@@ -218,9 +219,10 @@ export class ShippingService {
   }
 
   /**
-   * Printable label link. 'public' opens without a Melhor Envio login — a
-   * 'private' link only works for whoever is signed in to Arena's Melhor Envio
-   * account, which no seller is. The link is only ever given to the seller.
+   * Printable label link. A 'public' link opens without a Melhor Envio login
+   * once it carries ?public=true (see publicLabelUrl); otherwise it only works
+   * for whoever is signed in to Arena's Melhor Envio account, which no seller
+   * is. The link is only ever given to the seller.
    */
   async labelLink(melhorEnvioOrderId: string): Promise<string> {
     const res = await fetch(`${this.baseUrl}/api/v2/me/shipment/print`, {
@@ -232,7 +234,7 @@ export class ShippingService {
       this.logger.warn(`Melhor Envio print link ${res.status}: ${(await res.text()).slice(0, 200)}`);
       return '';
     }
-    return ((await res.json()) as { url?: string }).url ?? '';
+    return publicLabelUrl(((await res.json()) as { url?: string }).url) ?? '';
   }
 
   /**
