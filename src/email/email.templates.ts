@@ -6,6 +6,8 @@
  * app: green #335336, gold #D4AF37, near-black #211B15.
  */
 
+import { DELIVERY_DEADLINE_DAYS, dayMonthBr } from '../orders/deadlines';
+
 const VERDE   = '#335336';
 const DOURADO = '#D4AF37';
 const ESCURO  = '#211B15';
@@ -371,7 +373,7 @@ export function disputeOpenedSellerEmail(d: OrderEmailData, reason: string, bySy
     subject: `⚠️ Problema reportado — pedido #${shortId(d.orderId)}`,
     html: layout('Um problema foi reportado', `
       ${p(bySystem
-        ? `A entrega do pedido <strong>#${esc(shortId(d.orderId))}</strong> não foi registrada em 30 dias, então o pedido foi encaminhado para análise.`
+        ? `A entrega do pedido <strong>#${esc(shortId(d.orderId))}</strong> não foi registrada no prazo de ${DELIVERY_DEADLINE_DAYS} dias, então o pedido foi encaminhado para análise.`
         : `O comprador abriu uma disputa no pedido <strong>#${esc(shortId(d.orderId))}</strong>.`)}
       ${jerseyPhoto(d)}
       ${details([
@@ -398,7 +400,7 @@ export function disputeOpenedBuyerEmail(d: OrderEmailData, reason: string, bySys
       : `Recebemos sua disputa — pedido #${shortId(d.orderId)}`,
     html: layout(bySystem ? 'Não registramos a entrega' : 'Recebemos sua disputa', `
       ${p(bySystem
-        ? `A entrega do pedido <strong>#${esc(shortId(d.orderId))}</strong> não foi registrada em 30 dias. O pagamento ao vendedor está <strong>retido</strong> e nossa equipe vai analisar o caso.`
+        ? `A entrega do pedido <strong>#${esc(shortId(d.orderId))}</strong> não foi registrada no prazo de ${DELIVERY_DEADLINE_DAYS} dias. O pagamento ao vendedor está <strong>retido</strong> e nossa equipe vai analisar o caso.`
         : `Sua disputa no pedido <strong>#${esc(shortId(d.orderId))}</strong> foi aberta e o pagamento ao vendedor está <strong>retido</strong> até a resolução.`)}
       ${jerseyPhoto(d)}
       ${details([
@@ -435,7 +437,7 @@ export function disputeOpenedAdminEmail(d: OrderEmailData, reason: string, buyer
   };
 }
 
-/** Buyer: 15 days after posting with no registered delivery. */
+/** Buyer: 7 days after posting (or after payment, hand delivery) with no registered delivery. */
 export function deliveryReminderBuyerEmail(d: OrderEmailData): EmailContent {
   return {
     subject: `📦 Sua camisa já chegou? — pedido #${shortId(d.orderId)}`,
@@ -443,6 +445,36 @@ export function deliveryReminderBuyerEmail(d: OrderEmailData): EmailContent {
       ${p(`Ainda não registramos a entrega de <strong>${esc(d.teamName)}</strong> (pedido #${esc(shortId(d.orderId))}).`)}
       ${p('<strong>Se já chegou</strong>, abra o app em <strong>Meus pedidos</strong> e toque em <strong>Confirmar recebimento</strong>.')}
       ${p('<strong>Se não chegou</strong>, toque em <strong>Tive um problema com este pedido</strong> — o pagamento ao vendedor continua retido até resolvermos.')}
+    `),
+  };
+}
+
+/** Seller: 7 days after payment and the jersey is still not posted. */
+export function postReminderSellerEmail(d: OrderEmailData, deadline: Date): EmailContent {
+  return {
+    subject: `📮 Poste a camisa — pedido #${shortId(d.orderId)}`,
+    html: layout('Sua camisa ainda não foi postada', `
+      ${p(`O pagamento de <strong>${esc(d.teamName)}</strong> (pedido #${esc(shortId(d.orderId))}) foi confirmado, mas os Correios ainda não registraram a postagem.`)}
+      ${jerseyPhoto(d)}
+      ${p(`Poste a camisa <strong>até ${dayMonthBr(deadline)}</strong>. A etiqueta está no app, na tela do pedido.`)}
+      ${p(`<span style="color:${SUAVE};font-size:13px">Sem postagem em ${DELIVERY_DEADLINE_DAYS} dias após o pagamento, o pedido é encaminhado para análise e o valor pode ser estornado ao comprador.</span>`)}
+    `),
+  };
+}
+
+/** Seller: the carrier reports the jersey delivered — the buyer's 7 days start. */
+export function orderDeliveredSellerEmail(d: OrderEmailData, releaseAt: Date): EmailContent {
+  return {
+    subject: `📬 Camisa entregue — pedido #${shortId(d.orderId)}`,
+    html: layout('Sua camisa foi entregue!', `
+      ${p(`Os Correios registraram a entrega de <strong>${esc(d.teamName)}</strong> para <strong>${esc(d.buyerName)}</strong>.`)}
+      ${jerseyPhoto(d)}
+      ${details([
+        ['Camisa', `${d.teamName}${d.season ? ` · ${d.season}` : ''}`],
+        ['Valor',  brl(d.priceCents)],
+        ['Pedido', `#${shortId(d.orderId)}`],
+      ])}
+      ${p(`O pagamento fica disponível para saque em <strong>${dayMonthBr(releaseAt)}</strong> (7 dias após a entrega), se o comprador não relatar nenhum problema.`)}
     `),
   };
 }

@@ -25,13 +25,16 @@ import {
   disputeOpenedBuyerEmail,
   disputeOpenedAdminEmail,
   orderDeliveredBuyerEmail,
+  orderDeliveredSellerEmail,
   deliveryReminderBuyerEmail,
+  postReminderSellerEmail,
   orderCompletedBuyerEmail,
   orderShippedBuyerEmail,
   paymentReleasedSellerEmail,
   rateReminderEmail,
   type OrderEmailData,
 } from '../email/email.templates';
+import { DELIVERY_DEADLINE_DAYS, DELIVERY_REMINDER_DAYS_BEFORE, dayMonthBr } from './deadlines';
 
 /**
  * When the seller gets paid: only after a registered delivery (buyer
@@ -40,8 +43,8 @@ import {
  *
  * Without a registered delivery the money is never released automatically —
  * a package the Correios never delivered was lost or never sent, and paying
- * the seller then would be exactly wrong. Instead the buyer is reminded at 15
- * days, and at 30 days the order becomes a dispute for Arena to decide.
+ * the seller then would be exactly wrong. Instead reminders go out at 7 days,
+ * and at 14 days the order becomes a dispute for Arena to decide.
  */
 const DAY_MS = 24 * 3_600_000;
 /** New-account wall: purchases in progress allowed before the first completed one. */
@@ -50,8 +53,10 @@ const OPEN_ORDER_STATUSES: string[] = ['PENDING_PAYMENT', 'PAID', 'SHIPPED', 'DE
 /** Where Arena is told about things that need a human (disputes). */
 const ADMIN_ALERT_EMAIL = process.env.ADMIN_ALERT_EMAIL ?? 'contato@arenadosmantos.app.br';
 const RELEASE_AFTER_DELIVERY_MS = 7 * DAY_MS;
-const DELIVERY_DEADLINE_MS      = 30 * DAY_MS;  // no delivery by then → dispute
-const DELIVERY_REMINDER_BEFORE_MS = 15 * DAY_MS; // buyer nudged 15 days before that
+const DELIVERY_DEADLINE_MS        = DELIVERY_DEADLINE_DAYS * DAY_MS;        // no posting/delivery by then → dispute
+const DELIVERY_REMINDER_BEFORE_MS = DELIVERY_REMINDER_DAYS_BEFORE * DAY_MS; // reminders that long before it
+/** Correios tracking codes look like AA123456789BR. */
+const CORREIOS_TRACKING = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
 
 @Injectable()
 export class OrdersService {
@@ -388,6 +393,17 @@ export class OrdersService {
     );
     const mail = orderDeliveredBuyerEmail(this.emailData(order));
     void this.email.send(buyer?.email, mail.subject, mail.html);
+    // The seller only heard about deliveries the buyer confirmed by hand.
+    const seller = await this.users.findById(order.sellerId).catch(() => null);
+    const releaseAt = new Date(Date.now() + RELEASE_AFTER_DELIVERY_MS);
+    void this.notifications.send(
+      seller?.expoPushToken,
+      '📬 Camisa entregue!',
+      `Os Correios entregaram ${order.teamName}. O pagamento fica disponível em ${dayMonthBr(releaseAt)}, se não houver problemas.`,
+      { orderId, screen: 'OrderDetail' },
+    );
+    const sellerMail = orderDeliveredSellerEmail(this.emailData(order), releaseAt);
+    void this.email.send(seller?.email, sellerMail.subject, sellerMail.html);
     this.logger.log(`Order ${orderId} delivered per Melhor Envio — releases in 7 days`);
   }
 
@@ -490,6 +506,17 @@ export class OrdersService {
     if (order.status !== 'PAID' && order.status !== 'SHIPPED') {
       throw new BadRequestException('Tracking can only be added when order is PAID or SHIPPED');
     }
+    // The buyer is told this code, so it has to be the label's own or at least
+    // a real Correios one, not whatever was typed.
+    const code = correiosTracking.trim().toUpperCase();
+    if (order.shippingTrackingCode && code !== order.shippingTrackingCode.toUpperCase()) {
+      throw new BadRequestException(
+        `Este pedido já tem o código da etiqueta: ${order.shippingTrackingCode}. Basta postar o pacote — o status atualiza sozinho.`,
+      );
+    }
+    if (!CORREIOS_TRACKING.test(code)) {
+      throw new BadRequestException('Código de rastreio inválido. O formato dos Correios é AA123456789BR.');
+    }
 
     const now = new Date().toISOString();
     // Not a release date: the deadline for a delivery to be registered, after
@@ -574,6 +601,14 @@ export class OrdersService {
     // The buyer gets a receipt with what to send, and Arena gets the alert —
     // before, only the seller was told anything.
     const buyer = await this.users.findById(order.buyerId).catch(() => null);
+    if (openedBySystem) {
+      void this.notifications.send(
+        buyer?.expoPushToken,
+        '⚠️ Pedido em análise',
+        `A entrega do pedido #${orderId.slice(-8).toUpperCase()} não foi registrada no prazo. O pagamento ao vendedor está retido e vamos analisar o caso.`,
+        { orderId, screen: 'OrderDetail' },
+      );
+    }
     const buyerMail = disputeOpenedBuyerEmail(this.emailData(order), reason, openedBySystem);
     void this.email.send(buyer?.email, buyerMail.subject, buyerMail.html);
     const adminMail = disputeOpenedAdminEmail(this.emailData(order), reason, buyer?.email, seller?.email);
@@ -624,15 +659,16 @@ export class OrdersService {
   }
 
   /**
-   * Orders whose delivery was never registered. At 15 days before the deadline
-   * the buyer is asked whether it arrived; at the deadline — 30 days after
-   * posting, or after payment when it was never posted or is hand delivery —
-   * the order becomes a dispute: lost, never sent or simply unconfirmed, a
-   * person has to look at it.
+   * Orders whose delivery was never registered. A week before the deadline the
+   * seller of a jersey not yet posted is told to post it, and the buyer of a
+   * posted (or hand-delivered) one is asked whether it arrived; at the deadline
+   * — 14 days after posting, or after payment when it was never posted or is
+   * hand delivery — the order becomes a dispute: lost, never sent or simply
+   * unconfirmed, a person has to look at it.
    */
   async flagUndelivered(): Promise<void> {
     const nowMs = Date.now();
-    const open = await this.db.scanAll<OrderRecord & { deliveryReminderSentAt?: string }>({
+    const open = await this.db.scanAll<OrderRecord & { deliveryReminderSentAt?: string; postReminderSentAt?: string }>({
       FilterExpression: 'entityType = :o AND #s IN (:shipped, :paid)',
       ExpressionAttributeNames: { '#s': 'status' },
       ExpressionAttributeValues: { ':o': 'Order', ':shipped': 'SHIPPED', ':paid': 'PAID' },
@@ -646,13 +682,33 @@ export class OrdersService {
           await this.openDispute(
             order,
             order.deliveryMethod === 'ENTREGA_EM_MAOS'
-              ? 'Entrega em mãos não confirmada pelo comprador em 30 dias.'
+              ? `Entrega em mãos não confirmada pelo comprador em ${DELIVERY_DEADLINE_DAYS} dias.`
               : order.status === 'PAID'
-                ? 'O vendedor não postou a camisa em 30 dias após o pagamento.'
-                : 'Entrega não registrada pelos Correios nem confirmada pelo comprador em 30 dias após a postagem.',
+                ? `O vendedor não postou a camisa em ${DELIVERY_DEADLINE_DAYS} dias após o pagamento.`
+                : `Entrega não registrada pelos Correios nem confirmada pelo comprador em ${DELIVERY_DEADLINE_DAYS} dias após a postagem.`,
             true,
           );
-          this.logger.warn(`Order ${order.orderId} undelivered after 30 days — opened a dispute`);
+          this.logger.warn(`Order ${order.orderId} undelivered after ${DELIVERY_DEADLINE_DAYS} days — opened a dispute`);
+        } else if (
+          deadline - nowMs <= DELIVERY_REMINDER_BEFORE_MS && !order.postReminderSentAt &&
+          order.status === 'PAID' && order.deliveryMethod === 'CORREIOS'
+        ) {
+          const k = Keys.order(order.orderId);
+          await this.db.update({
+            Key: { PK: k.PK, SK: k.SK },
+            UpdateExpression: 'SET postReminderSentAt = :now',
+            ExpressionAttributeValues: { ':now': new Date().toISOString() },
+          });
+          const seller = await this.users.findById(order.sellerId).catch(() => null);
+          const by = dayMonthBr(new Date(deadline));
+          void this.notifications.send(
+            seller?.expoPushToken,
+            '📮 Poste a camisa',
+            `${order.teamName}: poste até ${by}, senão o pedido vai para análise e o valor pode voltar ao comprador.`,
+            { orderId: order.orderId, screen: 'OrderDetail' },
+          );
+          const mail = postReminderSellerEmail(this.emailData(order), new Date(deadline));
+          void this.email.send(seller?.email, mail.subject, mail.html);
         } else if (
           deadline - nowMs <= DELIVERY_REMINDER_BEFORE_MS && !order.deliveryReminderSentAt &&
           (order.status === 'SHIPPED' || order.deliveryMethod === 'ENTREGA_EM_MAOS')

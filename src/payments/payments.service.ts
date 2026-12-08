@@ -44,6 +44,14 @@ export interface PaymentStatusResult {
   pagarmeStatus: string | null;
 }
 
+/**
+ * How long a PIX can be paid. The jersey is off the market meanwhile, so it is
+ * kept short; an unpaid order is cancelled shortly after and the jersey returns.
+ */
+const PIX_EXPIRES_SECONDS = 60 * 60;
+/** Minutes after which an unpaid PIX order is cancelled: the PIX window plus a margin. */
+const PIX_ORDER_LIMIT_MIN = PIX_EXPIRES_SECONDS / 60 + 15;
+
 /** Human-readable decline reason from a charge, or null when there is none. */
 function describeDecline(charge: PagarmeCharge): string | null {
   const t = charge.last_transaction;
@@ -147,7 +155,7 @@ export class PaymentsService {
       customerPhone:    phone,
       customerEmail:    buyer.email,
       itemDescription:  `Camisa ${order.teamName} — ${order.supplier} ${order.season}`,
-      expiresInSeconds: 86_400,
+      expiresInSeconds: PIX_EXPIRES_SECONDS,
       // Include split only when both recipient IDs are configured
       arenaRecipientId:  split?.arena,
       sellerRecipientId: split?.seller,
@@ -171,7 +179,7 @@ export class PaymentsService {
       );
     }
 
-    const pixExpiresAt = tx.expires_at ?? new Date(Date.now() + 86_400_000).toISOString();
+    const pixExpiresAt = tx.expires_at ?? new Date(Date.now() + PIX_EXPIRES_SECONDS * 1000).toISOString();
     const now = new Date().toISOString();
 
     await this.db.update({
@@ -534,11 +542,11 @@ export class PaymentsService {
   }
 
   /**
-   * Hourly sweep of orders nobody paid: card orders after 30 minutes, PIX
-   * orders once the 24h QR code has expired. Pagar.me is asked about *every*
-   * pending order, not only the expired ones: a buyer who closes the PIX
-   * screen and pays later has nothing else polling for them, and waiting for
-   * the expiry window would leave the order "Aguardando pagamento" for a day.
+   * Sweep (every 10 minutes) of orders nobody paid: card orders after 30
+   * minutes, PIX orders once the 1-hour QR code has expired. Pagar.me is asked
+   * about *every* pending order, not only the expired ones: a buyer who closes
+   * the PIX screen and pays later has nothing else polling for them, and
+   * waiting for the expiry would leave the order "Aguardando pagamento".
    */
   async expireUnpaidOrders(): Promise<void> {
     const pending = await this.db.scanAll<OrderRecord & { pagarmeOrderId?: string; paymentMethod?: string }>({
@@ -554,8 +562,8 @@ export class PaymentsService {
       const ageMin = (nowMs - new Date(order.createdAt).getTime()) / 60_000;
       // An order whose charge was never created — a PIX Pagar.me refused to
       // generate — holds a jersey off the market, so it expires as fast as an
-      // unpaid card order instead of waiting out the 24h PIX window.
-      const limitMin = order.paymentMethod === 'CREDIT_CARD' || !order.pagarmeOrderId ? 30 : 26 * 60;
+      // unpaid card order instead of waiting out the PIX window.
+      const limitMin = order.paymentMethod === 'CREDIT_CARD' || !order.pagarmeOrderId ? 30 : PIX_ORDER_LIMIT_MIN;
       const expired = ageMin >= limitMin;
 
       if (order.pagarmeOrderId) {

@@ -8,8 +8,8 @@ export class PaymentsScheduler {
 
   constructor(private readonly payments: PaymentsService) {}
 
-  /** Give unpaid jerseys back to the sellers. */
-  @Cron(CronExpression.EVERY_HOUR)
+  /** Give unpaid jerseys back to the sellers — often, since a PIX lasts an hour. */
+  @Cron(CronExpression.EVERY_10_MINUTES)
   async handleUnpaidOrders(): Promise<void> {
     try {
       await this.payments.expireUnpaidOrders();
