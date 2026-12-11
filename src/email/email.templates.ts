@@ -119,6 +119,7 @@ export interface OrderEmailData {
   tracking?:  string;
   labelUrl?:  string;
   deliveryMethod?: 'CORREIOS' | 'ENTREGA_EM_MAOS';
+  paymentMethod?: 'PIX' | 'CREDIT_CARD';
   photoUrl?:  string;   // first listing photo, public R2 URL
 }
 
@@ -335,18 +336,29 @@ export function rateReminderEmail(d: OrderEmailData, rateeName: string): EmailCo
   };
 }
 
-/** Seller: escrow released. */
+/**
+ * Seller: escrow released. A card sale still waits for Pagar.me's settlement
+ * (about 30 days after payment) before it can be withdrawn, so it is not
+ * announced as available.
+ */
 export function paymentReleasedSellerEmail(d: OrderEmailData): EmailContent {
+  const card = d.paymentMethod === 'CREDIT_CARD';
   return {
-    subject: `💰 Pagamento liberado — pedido #${shortId(d.orderId)}`,
-    html: layout('Seu pagamento foi liberado!', `
-      ${p(`O valor do pedido <strong>#${esc(shortId(d.orderId))}</strong> está disponível para saque.`)}
+    subject: card
+      ? `✅ Venda concluída — pedido #${shortId(d.orderId)}`
+      : `💰 Pagamento liberado — pedido #${shortId(d.orderId)}`,
+    html: layout(card ? 'Sua venda foi concluída!' : 'Seu pagamento foi liberado!', `
+      ${p(card
+        ? `O pedido <strong>#${esc(shortId(d.orderId))}</strong> foi concluído. Como foi pago com <strong>cartão de crédito</strong>, o valor fica disponível para saque após o prazo de recebimento da Pagar.me (cerca de 30 dias após o pagamento).`
+        : `O valor do pedido <strong>#${esc(shortId(d.orderId))}</strong> está disponível para saque.`)}
       ${jerseyPhoto(d)}
       ${details([
         ['Camisa', `${d.teamName}${d.season ? ` · ${d.season}` : ''}`],
         ['Valor',  brl(d.priceCents)],
       ])}
-      ${p('Acesse <strong>Perfil → Financeiro</strong> no app para solicitar o saque.')}
+      ${p(card
+        ? 'Até lá, o valor aparece em <strong>A receber</strong>, em <strong>Perfil → Financeiro</strong>.'
+        : 'Acesse <strong>Perfil → Financeiro</strong> no app para solicitar o saque.')}
     `),
   };
 }

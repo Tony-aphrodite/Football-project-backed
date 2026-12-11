@@ -81,6 +81,7 @@ export class OrdersService {
       sellerName: order.sellerName,
       tracking:   order.correiosTracking,
       deliveryMethod: order.deliveryMethod,
+      paymentMethod:  order.paymentMethod,
       photoUrl:   order.photoKeys?.[0] && process.env.R2_PUBLIC_URL
         ? `${process.env.R2_PUBLIC_URL.replace(/\/$/, '')}/${order.photoKeys[0]}`
         : undefined,
@@ -772,8 +773,10 @@ export class OrdersService {
 
         void this.notifications.send(
           seller?.expoPushToken,
-          '✅ Pagamento liberado!',
-          `O valor do pedido #${order.orderId.slice(-8).toUpperCase()} foi liberado para saque.`,
+          order.paymentMethod === 'CREDIT_CARD' ? '✅ Venda concluída!' : '✅ Pagamento liberado!',
+          order.paymentMethod === 'CREDIT_CARD'
+            ? `Pedido #${order.orderId.slice(-8).toUpperCase()} concluído. Pago no cartão: o valor fica disponível para saque após o prazo da Pagar.me (cerca de 30 dias após o pagamento).`
+            : `O valor do pedido #${order.orderId.slice(-8).toUpperCase()} foi liberado para saque.`,
           { orderId: order.orderId, screen: 'OrderDetail' },
         );
         void this.notifications.send(

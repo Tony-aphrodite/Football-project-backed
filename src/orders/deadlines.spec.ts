@@ -88,3 +88,22 @@ describe('tracking code typed by the seller', () => {
     expect(db.update.mock.calls[0][0].ExpressionAttributeValues[':tracking']).toBe('AE249689705BR');
   });
 });
+
+describe('payment released', () => {
+  it('does not tell the seller a card sale can be withdrawn yet', async () => {
+    const done = order({ status: 'DELIVERED', paymentMethod: 'CREDIT_CARD', escrowReleaseAt: new Date(Date.now() - 1000).toISOString() });
+    const { svc, pushedTo, email } = service([done]);
+    await svc.runAutoRelease();
+    expect(pushedTo('push-seller')).toEqual(['✅ Venda concluída!']);
+    const toSeller = email.send.mock.calls.find((c) => c[0] === 'seller@example.com');
+    expect(toSeller[1]).toContain('Venda concluída');
+    expect(toSeller[2]).toContain('cerca de 30 dias');
+  });
+
+  it('tells the seller a PIX sale can be withdrawn', async () => {
+    const done = order({ status: 'DELIVERED', paymentMethod: 'PIX', escrowReleaseAt: new Date(Date.now() - 1000).toISOString() });
+    const { svc, pushedTo } = service([done]);
+    await svc.runAutoRelease();
+    expect(pushedTo('push-seller')).toEqual(['✅ Pagamento liberado!']);
+  });
+});
