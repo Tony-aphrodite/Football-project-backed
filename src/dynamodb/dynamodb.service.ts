@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
+  BatchGetCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -8,6 +9,7 @@ import {
   ScanCommand,
   TransactWriteCommand,
   UpdateCommand,
+  type BatchGetCommandOutput,
   type QueryCommandInput,
   type ScanCommandInput,
   type TransactWriteCommandInput,
@@ -38,6 +40,30 @@ export class DynamoDbService {
       new GetCommand({ TableName: this.tableName, Key: { PK: pk, SK: sk } }),
     );
     return out.Item as T | undefined;
+  }
+
+  /** Many rows by key, in batches of 100 (DynamoDB's limit). Missing rows are simply absent. */
+  async batchGet<T>(
+    keys: { PK: string; SK: string }[],
+    projection?: { expression: string; names?: Record<string, string> },
+  ): Promise<T[]> {
+    const items: T[] = [];
+    const shape = projection
+      ? { ProjectionExpression: projection.expression, ...(projection.names ? { ExpressionAttributeNames: projection.names } : {}) }
+      : {};
+    for (let i = 0; i < keys.length; i += 100) {
+      let request: Record<string, { Keys: Record<string, unknown>[] }> | undefined = {
+        [this.tableName]: { Keys: keys.slice(i, i + 100), ...shape },
+      };
+      // DynamoDB may hand back part of a batch as unprocessed under load.
+      for (let attempt = 0; request && attempt < 5; attempt++) {
+        const out: BatchGetCommandOutput = await this.doc.send(new BatchGetCommand({ RequestItems: request }));
+        items.push(...((out.Responses?.[this.tableName] ?? []) as T[]));
+        const left: { Keys?: Record<string, unknown>[] } | undefined = out.UnprocessedKeys?.[this.tableName];
+        request = left?.Keys?.length ? { [this.tableName]: left as { Keys: Record<string, unknown>[] } } : undefined;
+      }
+    }
+    return items;
   }
 
   async put(item: Record<string, unknown>, opts?: { conditionExpression?: string }): Promise<void> {

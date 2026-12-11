@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { algoliasearch, type Algoliasearch } from 'algoliasearch';
 import type { AppConfig } from '../config/configuration';
 import { DynamoDbService } from '../dynamodb/dynamodb.service';
+import { Keys } from '../dynamodb/keys';
 import { type ListingRecord, toListingPublic, type ListingPublic } from '../listings/entities/listing.entity';
 
 export interface ListingIndexRecord {
@@ -110,15 +111,37 @@ export class AlgoliaService implements OnModuleInit {
           ],
         },
       });
+      const hits = await this.onlyForSale(result.hits);
       return {
-        hits: result.hits,
-        nbHits: result.nbHits ?? 0,
+        hits,
+        nbHits: Math.max(0, (result.nbHits ?? 0) - (result.hits.length - hits.length)),
         page: result.page ?? 0,
         nbPages: result.nbPages ?? 0,
       };
     } catch (err) {
       this.logger.error('Algolia search failed:', err);
       return { hits: [], nbHits: 0, page: 0, nbPages: 0 };
+    }
+  }
+
+  /**
+   * The index is not told when a jersey is bought, so its copy says ACTIVE for
+   * sold ones: only hits whose listing is ACTIVE in the database are returned.
+   * A sold listing stays indexed, because an unpaid order puts it back on sale.
+   */
+  private async onlyForSale(hits: ListingIndexRecord[]): Promise<ListingIndexRecord[]> {
+    if (hits.length === 0) return hits;
+    try {
+      const rows = await this.db.batchGet<{ listingId: string; status: string }>(
+        hits.map((h) => Keys.listing(h.listingId) as { PK: string; SK: string }),
+        { expression: 'listingId, #st', names: { '#st': 'status' } },
+      );
+      const forSale = new Set(rows.filter((r) => r.status === 'ACTIVE').map((r) => r.listingId));
+      return hits.filter((h) => forSale.has(h.listingId));
+    } catch (err) {
+      // Better a stale result than no search at all.
+      this.logger.error('Checking search hits against the database failed:', err);
+      return hits;
     }
   }
 
