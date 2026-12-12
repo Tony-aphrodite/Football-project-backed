@@ -1,4 +1,5 @@
 import { OrdersService } from './orders.service';
+import { PaymentsService } from '../payments/payments.service';
 
 const DAY = 24 * 3_600_000;
 const people: Record<string, { expoPushToken: string; email: string }> = {
@@ -105,5 +106,17 @@ describe('payment released', () => {
     const { svc, pushedTo } = service([done]);
     await svc.runAutoRelease();
     expect(pushedTo('push-seller')).toEqual(['✅ Pagamento liberado!']);
+  });
+});
+
+describe('payment confirmed', () => {
+  it('gives the seller 14 days to post the jersey', async () => {
+    const pending = order({ status: 'PENDING_PAYMENT', deliveryMethod: 'ENTREGA_EM_MAOS' });
+    const db = { get: jest.fn(async () => pending), update: jest.fn().mockResolvedValue(undefined) };
+    const quiet = { send: jest.fn(), findById: jest.fn(async () => null), emitCommissionNfse: jest.fn(), emitMpcNfe: jest.fn() };
+    const svc = new PaymentsService(db as never, {} as never, {} as never, quiet as never, {} as never, quiet as never, quiet as never, {} as never, quiet as never);
+    await (svc as unknown as { markPaid(id: string): Promise<void> }).markPaid(pending.orderId);
+    const deadline = new Date(db.update.mock.calls[0][0].ExpressionAttributeValues[':era']).getTime();
+    expect(Math.round((deadline - Date.now()) / DAY)).toBe(14);
   });
 });

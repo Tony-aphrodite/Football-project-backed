@@ -27,6 +27,7 @@ import {
   type OrderEmailData,
 } from '../email/email.templates';
 import type { AppConfig } from '../config/configuration';
+import { DELIVERY_DEADLINE_DAYS } from '../orders/deadlines';
 
 export interface PixPaymentResult {
   orderId: string;
@@ -51,6 +52,15 @@ export interface PaymentStatusResult {
 const PIX_EXPIRES_SECONDS = 60 * 60;
 /** Minutes after which an unpaid PIX order is cancelled: the PIX window plus a margin. */
 const PIX_ORDER_LIMIT_MIN = PIX_EXPIRES_SECONDS / 60 + 15;
+
+/**
+ * Deadline stored on a paid order: by then the seller must have posted the
+ * jersey (or handed it over), or OrdersService.flagUndelivered opens a dispute.
+ * It is not a release date — the seller is paid only 7 days after delivery.
+ */
+function postingDeadline(): string {
+  return new Date(Date.now() + DELIVERY_DEADLINE_DAYS * 24 * 3_600_000).toISOString();
+}
 
 /** Human-readable decline reason from a charge, or null when there is none. */
 function describeDecline(charge: PagarmeCharge): string | null {
@@ -417,7 +427,7 @@ export class PaymentsService {
     };
 
     if (isPaid) {
-      const escrowReleaseAt = new Date(Date.now() + 30 * 24 * 3_600_000).toISOString() /* delivery deadline, not a release date — see OrdersService.flagUndelivered */;
+      const escrowReleaseAt = postingDeadline();
       updateExpressionParts.push('#s = :paid', 'escrowReleaseAt = :era');
       expressionValues[':paid'] = 'PAID';
       expressionValues[':era']  = escrowReleaseAt;
@@ -821,8 +831,7 @@ export class PaymentsService {
     if (!order || order.status !== 'PENDING_PAYMENT') return;
 
     const now = new Date().toISOString();
-    // Escrow auto-releases 7 days after payment
-    const escrowReleaseAt = new Date(Date.now() + 30 * 24 * 3_600_000).toISOString() /* delivery deadline, not a release date — see OrdersService.flagUndelivered */;
+    const escrowReleaseAt = postingDeadline();
 
     await this.db.update({
       Key: { PK: orderKey.PK, SK: orderKey.SK },
