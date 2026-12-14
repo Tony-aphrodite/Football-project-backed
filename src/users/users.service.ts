@@ -32,6 +32,17 @@ const BANK_CHANGE_HOLD_MS = 48 * 60 * 60 * 1000;
  */
 const HOLDING_STATUSES = ['PENDING_PAYMENT', 'PAID', 'SHIPPED', 'DELIVERED', 'DISPUTED'];
 
+/** The human part of a Pagar.me error body: `message` plus any field errors. */
+function pagarmeErrorMessage(body?: string): string | undefined {
+  try {
+    const parsed = JSON.parse(body ?? '') as { message?: string; errors?: Record<string, string[] | string> };
+    const details = Object.values(parsed.errors ?? {}).flat().filter((s) => typeof s === 'string');
+    return [parsed.message, ...details].filter(Boolean).join(' ').slice(0, 300) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
@@ -511,15 +522,17 @@ export class UsersService {
   ): Promise<{ available: number; waitingFunds: number }> {
     const [bal, sales] = await Promise.all([
       pagarme.getRecipientBalance(recipientId),
-      this.db.queryAll<{ status: string; pagarmeChargeId?: string; disputeResolution?: string }>({
+      this.db.queryAll<{ status: string; pagarmeChargeId?: string; cardChargeId?: string; disputeResolution?: string }>({
         IndexName:                 'GSI2',
         KeyConditionExpression:    'GSI2PK = :pk',
         ExpressionAttributeValues: { ':pk': Gsi.ordersAsSeller(userId).GSI2PK },
       }),
     ]);
-    const holding = sales.filter((o) => o.pagarmeChargeId &&
+    // PIX orders keep their charge in pagarmeChargeId, card orders in cardChargeId.
+    const chargeOf = (o: (typeof sales)[number]) => o.pagarmeChargeId ?? o.cardChargeId;
+    const holding = sales.filter((o) => chargeOf(o) &&
       (HOLDING_STATUSES.includes(o.status) || (o.status === 'CANCELLED' && !!o.disputeResolution)));
-    const amounts = await Promise.all(holding.map((o) => pagarme.availableFromCharge(o.pagarmeChargeId!, recipientId)));
+    const amounts = await Promise.all(holding.map((o) => pagarme.availableFromCharge(chargeOf(o)!, recipientId)));
     const held = Math.max(0, amounts.reduce((sum, a) => sum + a, 0));
     const available = Math.max(0, bal.available - held);
     return { available, waitingFunds: bal.waitingFunds + (bal.available - available) };
@@ -658,6 +671,14 @@ export class UsersService {
         throw new BadRequestException(status === 'affiliation'
           ? 'Conclua a verificação de identidade da Pagar.me, aqui em Financeiro, antes de sacar.'
           : 'Seu cadastro na Pagar.me ainda está em análise. Tente sacar mais tarde.');
+      }
+      // Any other refusal is passed on as Pagar.me worded it, rather than as
+      // an unexplained server error.
+      if (code >= 400 && code < 500) {
+        const reason = pagarmeErrorMessage((err as { body?: string }).body);
+        throw new BadRequestException(reason
+          ? `A Pagar.me recusou o saque: ${reason}`
+          : 'A Pagar.me recusou o saque. Fale com contato@arenadosmantos.app.br.');
       }
       throw err;
     }

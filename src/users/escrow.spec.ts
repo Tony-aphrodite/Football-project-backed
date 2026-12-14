@@ -82,4 +82,25 @@ describe('escrow on withdrawals', () => {
     await users.requestWithdrawal('s', 3504, pagarme as never);
     expect(pagarme.createWithdrawal).toHaveBeenCalledWith('re_s', 3504);
   });
+
+  it('holds a card sale too, whose charge is kept under another name', async () => {
+    const { users, pagarme } = setup();
+    sales.push({ status: 'SHIPPED', cardChargeId: 'ch_card' } as never);
+    availableFrom.ch_card = 2000;
+    try {
+      const balance = await users.getFinanceiroBalance('s', pagarme as never);
+      expect(balance.available).toBe(10000 - 5496 - 1000 - 2000);
+    } finally {
+      sales.pop();
+    }
+  });
+
+  it('explains a withdrawal Pagar.me refuses instead of failing with a server error', async () => {
+    const { users, pagarme } = setup();
+    pagarme.createWithdrawal.mockRejectedValue(Object.assign(new Error('Pagar.me API error 412'), {
+      status: 412, body: JSON.stringify({ message: 'Saldo insuficiente.' }),
+    }));
+    await expect(users.requestWithdrawal('s', 3504, pagarme as never))
+      .rejects.toMatchObject({ status: 400, message: 'A Pagar.me recusou o saque: Saldo insuficiente.' });
+  });
 });
