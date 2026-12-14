@@ -77,10 +77,24 @@ describe('escrow on withdrawals', () => {
     expect(pagarme.createWithdrawal).not.toHaveBeenCalled();
   });
 
-  it('lets the released money out', async () => {
+  it('lets the released money out, less room for the fee', async () => {
     const { users, pagarme } = setup();
-    await users.requestWithdrawal('s', 3504, pagarme as never);
-    expect(pagarme.createWithdrawal).toHaveBeenCalledWith('re_s', 3504);
+    await users.requestWithdrawal('s', 3504 - 367, pagarme as never);
+    expect(pagarme.createWithdrawal).toHaveBeenCalledWith('re_s', 3137);
+  });
+
+  it('tells the seller the most they can withdraw once the fee is counted', async () => {
+    const { users, pagarme } = setup();
+    const refusal = users.requestWithdrawal('s', 3504, pagarme as never);
+    await expect(refusal).rejects.toThrow(/máximo para saque agora é R\$\s31,37/);
+    await expect(refusal).rejects.not.toThrow('7 dias');
+    expect(pagarme.createWithdrawal).not.toHaveBeenCalled();
+  });
+
+  it('refuses any withdrawal when the balance does not cover the fee', async () => {
+    const { users, pagarme } = setup();
+    pagarme.getRecipientBalance.mockResolvedValue({ available: 5496 + 1000 + 300, waitingFunds: 0 });
+    await expect(users.requestWithdrawal('s', 100, pagarme as never)).rejects.toThrow('Saldo insuficiente');
   });
 
   it('holds a card sale too, whose charge is kept under another name', async () => {
@@ -100,7 +114,7 @@ describe('escrow on withdrawals', () => {
     pagarme.createWithdrawal.mockRejectedValue(Object.assign(new Error('Pagar.me API error 412'), {
       status: 412, body: JSON.stringify({ message: 'Saldo insuficiente.' }),
     }));
-    await expect(users.requestWithdrawal('s', 3504, pagarme as never))
+    await expect(users.requestWithdrawal('s', 3137, pagarme as never))
       .rejects.toMatchObject({ status: 400, message: 'A Pagar.me recusou o saque: Saldo insuficiente.' });
   });
 });

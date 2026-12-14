@@ -3,7 +3,7 @@ import { ulid } from 'ulid';
 
 import { DynamoDbService } from '../dynamodb/dynamodb.service';
 import { EmailService } from '../email/email.service';
-import { bankChangedNoticeEmail, welcomeEmail } from '../email/email.templates';
+import { bankChangedNoticeEmail, brl, welcomeEmail } from '../email/email.templates';
 import { assertReauthenticated } from '../auth/reauth';
 import { assertAdult } from '../common/age';
 import { Gsi, Keys } from '../dynamodb/keys';
@@ -31,6 +31,13 @@ const BANK_CHANGE_HOLD_MS = 48 * 60 * 60 * 1000;
  * decided for the buyer) keeps it held until the refund takes it back.
  */
 const HOLDING_STATUSES = ['PENDING_PAYMENT', 'PAID', 'SHIPPED', 'DELIVERED', 'DISPUTED'];
+
+/**
+ * Pagar.me's fee per withdrawal (Terms of Use §9). It is taken from the
+ * balance on top of the amount withdrawn, so the whole balance can never be
+ * withdrawn: Pagar.me refuses with no reason given (seen 2026-12-14).
+ */
+const WITHDRAWAL_FEE_CENTS = 367;
 
 /** The human part of a Pagar.me error body: `message` plus any field errors. */
 function pagarmeErrorMessage(body?: string): string | undefined {
@@ -654,9 +661,13 @@ export class UsersService {
       }
     }
     const { available } = await this.withdrawableBalance(userId, u.pagarmeRecipientId, pagarme);
-    if (amountCents > available) {
+    if (amountCents + WITHDRAWAL_FEE_CENTS > available) {
+      const max = available - WITHDRAWAL_FEE_CENTS;
       throw new BadRequestException(
-        'Valor acima do disponível para saque. O valor de cada venda fica disponível 7 dias após a entrega.',
+        (max > 0
+          ? `O valor máximo para saque agora é ${brl(max)}: o disponível menos a taxa de ${brl(WITHDRAWAL_FEE_CENTS)} da Pagar.me.`
+          : `Saldo insuficiente para saque: cada saque tem a taxa de ${brl(WITHDRAWAL_FEE_CENTS)} da Pagar.me.`) +
+        (amountCents > available ? ' O valor de cada venda fica disponível 7 dias após a entrega.' : ''),
       );
     }
     try {
