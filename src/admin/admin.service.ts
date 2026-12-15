@@ -15,6 +15,9 @@ import type { CreateListingDto } from '../listings/dto/create-listing.dto';
 import type { CreateQuizDto } from '../quiz/dto/create-quiz.dto';
 import type { QuizRecord } from '../quiz/entities/quiz.entity';
 
+/** An order as the admin panel sees it: the public order plus how its dispute went. */
+export type AdminOrder = OrderPublic & Pick<OrderRecord, 'pagarmeChargeId' | 'disputeOpenedBy' | 'disputeResolvedAt' | 'disputeResolution'>;
+
 export interface CreateCouponDto {
   code: string;
   discountPct: number;
@@ -141,13 +144,23 @@ export class AdminService {
 
   // ── Orders ─────────────────────────────────────────────────────────────────
 
-  async listAllOrders(): Promise<OrderPublic[]> {
+  /**
+   * Every order, newest first. Also carries what the app never shows: who
+   * opened a dispute and how it was closed, with the admin's note.
+   */
+  async listAllOrders(): Promise<AdminOrder[]> {
     const records = await this.db.scanAll<OrderRecord>({
       FilterExpression:          'entityType = :type',
       ExpressionAttributeValues: { ':type': 'Order' },
     });
     records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return records.map(toOrderPublic);
+    return records.map((o) => ({
+      ...toOrderPublic(o),
+      pagarmeChargeId:   o.pagarmeChargeId,
+      disputeOpenedBy:   o.disputeOpenedBy,
+      disputeResolvedAt: o.disputeResolvedAt,
+      disputeResolution: o.disputeResolution,
+    }));
   }
 
   // ── Reports ────────────────────────────────────────────────────────────────

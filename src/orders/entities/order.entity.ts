@@ -59,6 +59,7 @@ export interface OrderRecord {
   escrowReleaseAt?: string;
   disputedAt?:      string;
   disputeReason?:   string;
+  disputeOpenedBy?: 'BUYER' | 'SYSTEM';
   correiosTracking?: string;
   deliveredAt?:             string;
   disputeResolvedAt?:       string;

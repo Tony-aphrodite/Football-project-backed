@@ -449,6 +449,35 @@ export function disputeOpenedAdminEmail(d: OrderEmailData, reason: string, buyer
   };
 }
 
+/**
+ * Buyer or seller: Arena decided a dispute. 'release' pays the seller,
+ * 'cancel' gives the buyer their money back (refunded by hand in Pagar.me).
+ */
+export function disputeResolvedEmail(d: OrderEmailData, outcome: 'release' | 'cancel', to: 'buyer' | 'seller'): EmailContent {
+  const id = `#${esc(shortId(d.orderId))}`;
+  const text = outcome === 'release'
+    ? to === 'buyer'
+      ? `Analisamos a disputa do pedido <strong>${id}</strong> e encerramos o caso com o pagamento liberado ao vendedor.`
+      : `A disputa do pedido <strong>${id}</strong> foi encerrada a seu favor e o pagamento será liberado. Você recebe a confirmação em seguida.`
+    : to === 'buyer'
+      ? `O pedido <strong>${id}</strong> foi cancelado a seu favor. Nossa equipe vai devolver <strong>${brl(d.totalCents ?? d.priceCents)}</strong> pela mesma forma de pagamento${d.paymentMethod === 'CREDIT_CARD' ? ': o estorno aparece na fatura do cartão conforme o prazo do seu banco' : ''}.`
+      : `O pedido <strong>${id}</strong> foi cancelado após a análise da disputa e o valor será devolvido ao comprador. Se a camisa está com você, pode anunciá-la de novo.`;
+  return {
+    subject: outcome === 'cancel'
+      ? `Pedido cancelado — #${shortId(d.orderId)}`
+      : `Disputa encerrada — pedido #${shortId(d.orderId)}`,
+    html: layout(outcome === 'cancel' ? 'Pedido cancelado' : 'Disputa encerrada', `
+      ${p(text)}
+      ${jerseyPhoto(d)}
+      ${details([
+        ['Camisa', `${d.teamName}${d.season ? ` · ${d.season}` : ''}`],
+        [to === 'buyer' ? 'Vendedor' : 'Comprador', to === 'buyer' ? d.sellerName : d.buyerName],
+      ])}
+      ${p(`Dúvidas? Escreva para <a href="mailto:${CONTATO}" style="color:${TEXTO};font-weight:700">${CONTATO}</a>.`)}
+    `),
+  };
+}
+
 /** Buyer: 7 days after posting (or after payment, hand delivery) with no registered delivery. */
 export function deliveryReminderBuyerEmail(d: OrderEmailData): EmailContent {
   return {

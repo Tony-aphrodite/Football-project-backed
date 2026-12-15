@@ -24,6 +24,7 @@ import {
   disputeOpenedSellerEmail,
   disputeOpenedBuyerEmail,
   disputeOpenedAdminEmail,
+  disputeResolvedEmail,
   orderDeliveredBuyerEmail,
   orderDeliveredSellerEmail,
   deliveryReminderBuyerEmail,
@@ -77,6 +78,7 @@ export class OrdersService {
       teamName:   order.teamName,
       season:     order.season,
       priceCents: order.priceCents,
+      totalCents: order.totalCents,
       buyerName:  order.buyerName,
       sellerName: order.sellerName,
       tracking:   order.correiosTracking,
@@ -649,12 +651,20 @@ export class OrdersService {
       this.users.findById(order.buyerId).catch(() => null),
       this.users.findById(order.sellerId).catch(() => null),
     ]);
+    const shortId = order.orderId.slice(-8).toUpperCase();
     const title = outcome === 'release' ? '✅ Disputa resolvida' : '❌ Pedido cancelado';
-    const body = outcome === 'release'
-      ? `A disputa do pedido #${order.orderId.slice(-8).toUpperCase()} foi encerrada e o pagamento será liberado ao vendedor.`
-      : `O pedido #${order.orderId.slice(-8).toUpperCase()} foi cancelado. O reembolso será processado pela equipe.`;
-    void this.notifications.send(buyer?.expoPushToken, title, body, { orderId, screen: 'OrderDetail' });
-    void this.notifications.send(seller?.expoPushToken, title, body, { orderId, screen: 'OrderDetail' });
+    const [toBuyer, toSeller] = outcome === 'release'
+      ? [`A disputa do pedido #${shortId} foi encerrada e o pagamento foi liberado ao vendedor.`,
+         `A disputa do pedido #${shortId} foi encerrada a seu favor. O pagamento será liberado.`]
+      : [`O pedido #${shortId} foi cancelado a seu favor. Nossa equipe fará o reembolso.`,
+         `O pedido #${shortId} foi cancelado após a análise da disputa. O valor será devolvido ao comprador.`];
+    void this.notifications.send(buyer?.expoPushToken, title, toBuyer, { orderId, screen: 'OrderDetail' });
+    void this.notifications.send(seller?.expoPushToken, title, toSeller, { orderId, screen: 'OrderDetail' });
+    // Both sides were e-mailed when the dispute opened, so both hear how it ended.
+    const buyerMail = disputeResolvedEmail(this.emailData(order), outcome, 'buyer');
+    void this.email.send(buyer?.email, buyerMail.subject, buyerMail.html);
+    const sellerMail = disputeResolvedEmail(this.emailData(order), outcome, 'seller');
+    void this.email.send(seller?.email, sellerMail.subject, sellerMail.html);
 
     return toOrderPublic({ ...order, status, updatedAt: now });
   }

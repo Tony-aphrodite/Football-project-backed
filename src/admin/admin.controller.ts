@@ -2,11 +2,10 @@ import { Body, Controller, Get, HttpCode, Param, Patch, Post, UseGuards, UsePipe
 
 import { AdminGuard } from '../common/guards/admin.guard';
 import { EmailService } from '../email/email.service';
-import { AdminService, type AdminStats, type CreateCouponDto } from './admin.service';
+import { AdminService, type AdminOrder, type AdminStats, type CreateCouponDto } from './admin.service';
 import type { ReportWithComment } from './entities/report.entity';
 import type { UserPublic } from '../users/entities/user.entity';
 import type { ListingPublic } from '../listings/entities/listing.entity';
-import type { OrderPublic } from '../orders/entities/order.entity';
 import { CreateListingDto } from '../listings/dto/create-listing.dto';
 import { CreateQuizDto } from '../quiz/dto/create-quiz.dto';
 
@@ -76,7 +75,7 @@ export class AdminController {
   // ── Orders ─────────────────────────────────────────────────────────────────
 
   @Get('orders')
-  listOrders(): Promise<OrderPublic[]> {
+  listOrders(): Promise<AdminOrder[]> {
     return this.admin.listAllOrders();
   }
 
