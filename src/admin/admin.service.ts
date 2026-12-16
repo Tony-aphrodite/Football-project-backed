@@ -108,38 +108,34 @@ export class AdminService {
 
   // ── Listings ───────────────────────────────────────────────────────────────
 
-  async listAllListings(limit = 50): Promise<ListingPublic[]> {
+  /**
+   * Every listing, newest first. It used to stop at the newest 50, so older
+   * listings still on sale could not be found or removed from the panel.
+   */
+  async listAllListings(): Promise<ListingPublic[]> {
     const statuses = ['ACTIVE', 'REMOVED', 'SOLD'] as const;
 
     const results = await Promise.all(
       statuses.map(status =>
-        this.db.query<ListingRecord>({
+        this.db.queryAll<ListingRecord>({
           IndexName:                 'GSI1',
           KeyConditionExpression:    'GSI1PK = :pk',
           ExpressionAttributeValues: { ':pk': Gsi.listingFeed(status).GSI1PK },
-          ScanIndexForward:          false,
-          Limit:                     limit,
         }),
       ),
     );
 
     const combined = results.flat();
     combined.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return combined.slice(0, limit).map(toListingPublic);
+    return combined.map(toListingPublic);
   }
 
+  /** Same as the seller removing it: the active count and search index follow. */
   async forceRemoveListing(listingId: string): Promise<void> {
-    const now = new Date().toISOString();
-    await this.db.update({
-      Key:                       Keys.listing(listingId),
-      UpdateExpression:          'SET #s = :removed, GSI1PK = :gsi1pk, updatedAt = :now',
-      ExpressionAttributeNames:  { '#s': 'status' },
-      ExpressionAttributeValues: {
-        ':removed': 'REMOVED',
-        ':gsi1pk':  Gsi.listingFeed('REMOVED').GSI1PK,
-        ':now':     now,
-      },
-    });
+    const k = Keys.listing(listingId);
+    const record = await this.db.get<ListingRecord>(k.PK, k.SK);
+    if (!record) throw new NotFoundException('Listing not found');
+    await this.listings.remove(record.sellerId, listingId);
   }
 
   // ── Orders ─────────────────────────────────────────────────────────────────
